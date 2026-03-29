@@ -6,8 +6,8 @@ export const addTodo = tool(
   'add_todo',
   'Add a new todo item.',
   {
-    text: z.string().describe('The todo title'),
-    description: z.string().default('').describe('Optional description'),
+    text: z.string().min(1).max(500).describe('The todo title'),
+    description: z.string().max(2000).default('').describe('Optional description'),
   },
   async ({ text, description }) => {
     const todo = await dbAddTodo(text, description)

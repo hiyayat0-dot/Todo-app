@@ -4,6 +4,44 @@ All notable changes and improvements to this project are documented here.
 
 ---
 
+## [0.5.0] - 2026-03-29
+### Code Review Fixes
+- Added user_id guard in `useTodos.addTodo` — prevents null user_id inserts that bypass RLS
+- Added `.catch()` and mounted guard in `useAuth` — prevents infinite loading on auth failure, prevents state updates on unmounted component
+- Added input length validation to agent tools — `text` max 500 chars, `description` max 2000 chars (addTodo, editTodo)
+
+---
+
+## [0.4.0] - 2026-03-27
+### Supabase Database + Auth + SSE Streaming + Deployment
+- Replaced localStorage with Supabase PostgreSQL for data persistence
+- Created `useTodos` hook with Supabase CRUD queries
+- Added Supabase Auth with email/password login
+- Created `LoginPage` component with sign in/sign up flow
+- Added `user_id` column with Row Level Security (per-user todos)
+- Added Sign Out button in header
+- Implemented proper SSE streaming with named events (`status`, `text-delta`, `result`, `error`)
+- SSE best practices: heartbeat (15s), backpressure handling, `flushHeaders()`, `X-Accel-Buffering: no`
+- Real-time token streaming with blinking cursor in chat
+- Status indicators showing agent activity (Thinking, Adding todo, etc.)
+- AbortController support for cancellation
+- Deployed to Vercel (https://todo-app-gold-ten-48.vercel.app)
+- Connected to GitHub (https://github.com/hiyayat0-dot/Todo-app)
+- AI agent chat hidden on production (requires local Claude Code OAuth)
+
+### Files Added
+- `src/lib/supabase.ts` — Supabase client
+- `src/hooks/useTodos.ts` — Supabase CRUD hook
+- `src/hooks/useAuth.ts` — Auth hook
+- `src/components/LoginPage.tsx` — Login/signup page
+- `server/lib/supabase.ts` — Server-side Supabase client with user auth
+- `.env` — Supabase credentials (gitignored)
+
+### Dependencies Added
+- `@supabase/supabase-js`, `dotenv`
+
+---
+
 ## [0.3.0] - 2026-03-26
 ### AI Agent Integration
 - Added Claude Agent SDK (`@anthropic-ai/claude-agent-sdk`) with OAuth subscription auth

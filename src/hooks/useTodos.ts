@@ -39,9 +39,15 @@ export function useTodos() {
   }, [fetchTodos])
 
   const addTodo = async (text: string, description: string) => {
+    const userId = await getUserId()
+    if (!userId) {
+      console.error('User not authenticated')
+      return
+    }
+
     const { data, error } = await supabase
       .from('todos')
-      .insert({ text, description, user_id: await getUserId() })
+      .insert({ text, description, user_id: userId })
       .select()
       .single()
 

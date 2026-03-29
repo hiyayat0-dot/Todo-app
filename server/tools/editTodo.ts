@@ -7,8 +7,8 @@ export const editTodo = tool(
   'Edit an existing todo. Provide the id and the fields to update.',
   {
     id: z.string().describe('The todo id to edit'),
-    text: z.string().optional().describe('New title'),
-    description: z.string().optional().describe('New description'),
+    text: z.string().min(1).max(500).optional().describe('New title'),
+    description: z.string().max(2000).optional().describe('New description'),
   },
   async ({ id, text, description }) => {
     const fields: Record<string, string> = {}

@@ -18,42 +18,118 @@ export function FloatingChat({ todos, setTodos, onTodosChanged }: FloatingChatPr
   const [messages, setMessages] = useState<ChatMessage[]>([])
   const [input, setInput] = useState('')
   const [isLoading, setIsLoading] = useState(false)
+  const [statusText, setStatusText] = useState('')
+  const [streamingText, setStreamingText] = useState('')
   const messagesEndRef = useRef<HTMLDivElement>(null)
+  const abortRef = useRef<AbortController | null>(null)
 
   useEffect(() => {
     messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' })
-  }, [messages])
+  }, [messages, statusText, streamingText])
 
   const sendMessage = async () => {
     const trimmed = input.trim()
     if (!trimmed || isLoading) return
 
-    const userMsg: ChatMessage = { role: 'user', content: trimmed }
-    setMessages((prev) => [...prev, userMsg])
+    setMessages((prev) => [...prev, { role: 'user', content: trimmed }])
     setInput('')
     setIsLoading(true)
+    setStatusText('Connecting...')
+    setStreamingText('')
+
+    const abort = new AbortController()
+    abortRef.current = abort
 
     try {
       const { data: { session } } = await supabase.auth.getSession()
-      const res = await fetch('http://localhost:3001/api/chat', {
+      const response = await fetch('http://localhost:3001/api/chat', {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
           'Authorization': `Bearer ${session?.access_token ?? ''}`,
         },
         body: JSON.stringify({ message: trimmed, todos }),
+        signal: abort.signal,
       })
 
-      if (!res.ok) throw new Error('Server error')
+      if (!response.ok || !response.body) throw new Error(`HTTP ${response.status}`)
 
-      const data = await res.json()
-      setMessages((prev) => [...prev, { role: 'assistant', content: data.reply }])
-      setTodos(data.todos)
-      onTodosChanged?.()
-    } catch {
-      setMessages((prev) => [...prev, { role: 'assistant', content: 'Sorry, something went wrong. Is the server running?' }])
+      // Parse SSE stream using fetch + ReadableStream
+      const reader = response.body.pipeThrough(new TextDecoderStream()).getReader()
+      let buffer = ''
+
+      while (true) {
+        const { value, done } = await reader.read()
+        if (done) break
+
+        buffer += value
+        const lines = buffer.split('\n')
+        buffer = lines.pop() || ''
+
+        let currentEvent = ''
+        for (const line of lines) {
+          if (line.startsWith('event: ')) {
+            currentEvent = line.slice(7)
+          } else if (line.startsWith('data: ')) {
+            const data = line.slice(6)
+            if (data === '[DONE]') continue
+
+            try {
+              const parsed = JSON.parse(data)
+              handleSSEEvent(currentEvent, parsed)
+            } catch {
+              // skip malformed
+            }
+            currentEvent = ''
+          }
+          // Ignore comment lines (heartbeats)
+        }
+      }
+    } catch (err) {
+      if ((err as Error).name !== 'AbortError') {
+        // Finalize any streaming text as the reply
+        if (streamingText) {
+          setMessages((prev) => [...prev, { role: 'assistant', content: streamingText }])
+          setStreamingText('')
+        } else {
+          setMessages((prev) => [...prev, { role: 'assistant', content: 'Sorry, something went wrong. Is the server running?' }])
+        }
+      }
     } finally {
       setIsLoading(false)
+      setStatusText('')
+      abortRef.current = null
+    }
+  }
+
+  const handleSSEEvent = (event: string, data: Record<string, unknown>) => {
+    switch (event) {
+      case 'status':
+        setStatusText(data.text as string)
+        break
+
+      case 'text-delta':
+        setStreamingText((prev) => prev + (data.content as string))
+        setStatusText('')
+        break
+
+      case 'result': {
+        const reply = data.reply as string
+        const resultTodos = data.todos as Todo[]
+        // Use the full reply (streaming text may be incomplete for multi-turn)
+        setStreamingText('')
+        setMessages((prev) => [...prev, { role: 'assistant', content: reply }])
+        setTodos(resultTodos)
+        onTodosChanged?.()
+        setStatusText('')
+        break
+      }
+
+      case 'error':
+        setMessages((prev) => [...prev, { role: 'assistant', content: `Error: ${data.message}` }])
+        setStreamingText('')
+        setStatusText('')
+        break
     }
   }
 
@@ -83,7 +159,7 @@ export function FloatingChat({ todos, setTodos, onTodosChanged }: FloatingChatPr
       {/* Header */}
       <div className="flex items-center justify-between border-b border-gray-200 px-4 py-3 dark:border-gray-700">
         <div className="flex items-center gap-2">
-          <div className="h-2 w-2 rounded-full bg-green-500" />
+          <div className={`h-2 w-2 rounded-full ${isLoading ? 'animate-pulse bg-yellow-500' : 'bg-green-500'}`} />
           <span className="text-sm font-medium text-gray-900 dark:text-gray-100">Todo Assistant</span>
         </div>
         <button
@@ -99,7 +175,7 @@ export function FloatingChat({ todos, setTodos, onTodosChanged }: FloatingChatPr
 
       {/* Messages */}
       <div className="flex-1 overflow-y-auto px-4 py-3">
-        {messages.length === 0 && (
+        {messages.length === 0 && !isLoading && (
           <p className="text-center text-xs text-gray-400 dark:text-gray-500">
             Ask me to manage your todos!<br />
             e.g. "Add a task: buy groceries"
@@ -118,14 +194,26 @@ export function FloatingChat({ todos, setTodos, onTodosChanged }: FloatingChatPr
             </div>
           </div>
         ))}
-        {isLoading && (
+
+        {/* Streaming text (tokens arriving in real-time) */}
+        {streamingText && (
           <div className="mb-3 flex justify-start">
-            <div className="rounded-lg bg-gray-100 px-3 py-2 text-sm text-gray-500 dark:bg-gray-800 dark:text-gray-400">
-              <span className="inline-flex gap-1">
-                <span className="animate-bounce">.</span>
-                <span className="animate-bounce" style={{ animationDelay: '0.1s' }}>.</span>
-                <span className="animate-bounce" style={{ animationDelay: '0.2s' }}>.</span>
-              </span>
+            <div className="max-w-[85%] rounded-lg bg-gray-100 px-3 py-2 text-sm whitespace-pre-wrap text-gray-900 dark:bg-gray-800 dark:text-gray-100">
+              {streamingText}
+              <span className="ml-0.5 inline-block h-4 w-1 animate-pulse bg-gray-400" />
+            </div>
+          </div>
+        )}
+
+        {/* Status indicator (thinking, tool calls) */}
+        {isLoading && statusText && !streamingText && (
+          <div className="mb-3 flex justify-start">
+            <div className="flex items-center gap-2 rounded-lg bg-gray-100 px-3 py-2 dark:bg-gray-800">
+              <svg className="h-3.5 w-3.5 animate-spin text-red-500" xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24">
+                <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4" />
+                <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z" />
+              </svg>
+              <span className="text-xs text-gray-500 dark:text-gray-400">{statusText}</span>
             </div>
           </div>
         )}
