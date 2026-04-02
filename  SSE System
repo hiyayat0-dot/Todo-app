@@ -1,0 +1,425 @@
+# Building SSE systems for AI agents
+
+**Server-Sent Events have become the dominant transport for streaming AI agent responses**, used by OpenAI, Anthropic, Google, and virtually every major LLM provider. SSE's unidirectional, HTTP-native design maps perfectly to the core pattern of AI streaming: a client sends a prompt, then receives tokens one at a time. Users perceive streaming interfaces as **40% faster** than buffered responses even when total generation time is identical, making SSE critical for agent UX. This guide covers architecture patterns, implementation best practices, scalability, security, and real-world frameworks — everything needed to build production-grade SSE systems for AI agents.
+
+---
+
+## SSE architecture patterns for agentic workflows
+
+### Token streaming and event format fundamentals
+
+The SSE wire protocol is simple: the server sends `Content-Type: text/event-stream` and writes events separated by double newlines. Each event can include `data:`, `event:` (named type), `id:` (for reconnection), and `retry:` (reconnection delay) fields. Lines starting with `:` are comments, commonly used for heartbeats.
+
+All major LLM providers follow the same core pattern: POST request with `stream: true`, response as `text/event-stream` with JSON chunks in `data:` lines. The key differences are in event structure:
+
+```
+# OpenAI Chat Completions — data-only events, [DONE] sentinel
+data: {"choices":[{"delta":{"content":"Hello"},"finish_reason":null}]}
+
+data: {"choices":[{"delta":{},"finish_reason":"stop"}]}
+
+data: [DONE]
+
+# Anthropic Messages — named events with content block lifecycle
+event: content_block_delta
+data: {"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"Hello"}}
+
+event: message_stop
+data: {"type":"message_stop"}
+```
+
+Anthropic's approach uses **explicit content blocks** with start/delta/stop lifecycle events, while OpenAI streams through a single `delta` object. Both stream tool call arguments as partial JSON that must be accumulated client-side.
+
+### Tool calls and multi-step agent loops
+
+Tool calls represent the most complex SSE streaming pattern. OpenAI streams tool call arguments with an `index` field supporting parallel tool invocations:
+
+```
+data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_123",
+  "function":{"name":"get_weather","arguments":""}}]}}]}
+data: {"choices":[{"delta":{"tool_calls":[{"index":0,
+  "function":{"arguments":"{\"location\":"}}]}}]}
+data: {"choices":[{"delta":{"tool_calls":[{"index":0,
+  "function":{"arguments":"\"SF\"}"}}]}}]}
+```
+
+Anthropic wraps tool calls in content blocks with `input_json_delta` deltas. For extended thinking (chain-of-thought), Anthropic additionally streams `thinking_delta` events with integrity-verification signatures.
+
+For **multi-step agent loops** — where the LLM makes a tool call, receives results, then generates another response — the Vercel AI SDK established the standard pattern using `start-step`/`finish-step` boundary markers. This protocol, now at v6, defines the most comprehensive typed event schema for agent workflows:
+
+```
+data: {"type":"start-step"}
+data: {"type":"tool-input-start","toolCallId":"call_1","toolName":"search"}
+data: {"type":"tool-input-delta","toolCallId":"call_1","inputTextDelta":"weather SF"}
+data: {"type":"tool-input-available","toolCallId":"call_1","input":{"q":"weather SF"}}
+data: {"type":"tool-output-available","toolCallId":"call_1","output":{"temp":72}}
+data: {"type":"finish-step"}
+data: {"type":"start-step"}
+data: {"type":"text-delta","id":"msg_2","delta":"The weather in SF is 72°F"}
+data: {"type":"finish-step"}
+data: {"type":"finish"}
+data: [DONE]
+```
+
+The OpenAI Agents SDK provides a higher-level abstraction with event types like `agent_updated_stream_event` (for multi-agent handoffs) and `run_item_stream_event` (for tool calls and outputs), supporting human-in-the-loop tool approval within streaming runs.
+
+---
+
+## Server-side implementation best practices
+
+### Connection management and keep-alive
+
+Every SSE response requires specific headers to prevent buffering, caching, and premature connection closure:
+
+```javascript
+res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
+res.setHeader('Cache-Control', 'no-cache, no-transform');
+res.setHeader('Connection', 'keep-alive');
+res.setHeader('X-Accel-Buffering', 'no'); // Critical for Nginx
+res.flushHeaders();
+```
+
+**Heartbeat comments** prevent proxies from closing idle connections. Send a comment line every 15 seconds — it's ignored by EventSource clients but keeps the TCP connection alive:
+
+```javascript
+const heartbeat = setInterval(() => {
+  res.write(': heartbeat\n\n');
+}, 15000);
+req.on('close', () => clearInterval(heartbeat));
+```
+
+FastAPI v0.135+ automatically sends keep-alive pings every 15 seconds. Anthropic sends `ping` events natively within their streaming responses.
+
+### Reconnection with Last-Event-ID
+
+SSE has a **protocol-level reconnection mechanism**. When a connection drops, the browser automatically reconnects with a `Last-Event-ID` header. Servers must assign event IDs and handle replay:
+
+```python
+from fastapi import FastAPI, Header
+from fastapi.sse import EventSourceResponse, ServerSentEvent
+
+@app.post("/stream", response_class=EventSourceResponse)
+async def stream(last_event_id: str | None = Header(None)):
+    async def generate():
+        start = find_event_index(last_event_id) + 1 if last_event_id else 0
+        for i, event in enumerate(events[start:], start=start):
+            yield ServerSentEvent(
+                data=event.data, event=event.type,
+                id=str(i), retry=3000
+            )
+    return generate()
+```
+
+### Backpressure handling
+
+When clients consume events slower than the server produces them, backpressure prevents memory exhaustion. In Node.js, check the `write()` return value and wait for the `drain` event:
+
+```javascript
+for await (const chunk of llmStream) {
+  const content = chunk.choices[0]?.delta?.content;
+  if (content) {
+    const canContinue = res.write(`data: ${JSON.stringify({ content })}\n\n`);
+    if (!canContinue) {
+      await new Promise(resolve => res.once('drain', resolve));
+    }
+  }
+}
+```
+
+For high-frequency events, batch multiple logical events into fewer transmissions, use `requestAnimationFrame` on the client for UI updates, or implement a drop policy for non-critical status events.
+
+### Complete server implementation
+
+A production Node.js SSE server for AI streaming includes connection tracking, heartbeat, backpressure, and graceful shutdown:
+
+```javascript
+const activeConnections = new Set();
+
+app.post('/api/chat/stream', async (req, res) => {
+  const { messages } = req.body;
+  res.setHeader('Content-Type', 'text/event-stream');
+  res.setHeader('Cache-Control', 'no-cache');
+  res.setHeader('X-Accel-Buffering', 'no');
+  res.flushHeaders();
+  activeConnections.add(res);
+
+  const heartbeat = setInterval(() => res.write(': heartbeat\n\n'), 15000);
+  req.on('close', () => {
+    clearInterval(heartbeat);
+    activeConnections.delete(res);
+  });
+
+  try {
+    const stream = await openai.chat.completions.create({
+      model: 'gpt-4o', messages, stream: true,
+      stream_options: { include_usage: true },
+    });
+    for await (const chunk of stream) {
+      const content = chunk.choices[0]?.delta?.content;
+      if (content) {
+        const ok = res.write(`data: ${JSON.stringify({ type: 'content', content })}\n\n`);
+        if (!ok) await new Promise(r => res.once('drain', r));
+      }
+      if (chunk.choices[0]?.finish_reason) {
+        res.write(`data: ${JSON.stringify({ type: 'done', usage: chunk.usage })}\n\n`);
+      }
+    }
+  } catch (error) {
+    res.write(`data: ${JSON.stringify({ type: 'error', message: error.message })}\n\n`);
+  } finally {
+    clearInterval(heartbeat);
+    activeConnections.delete(res);
+    res.end();
+  }
+});
+```
+
+---
+
+## Client-side best practices
+
+### Why EventSource is insufficient for AI agents
+
+The native `EventSource` API has 97% browser support and provides automatic reconnection with `Last-Event-ID`, but it has **critical limitations for AI use cases**: it only supports GET requests (all LLM APIs use POST), cannot set custom headers (no `Authorization` bearer tokens), and cannot send a request body. Every production AI application must use **fetch-based SSE consumption** instead.
+
+### fetch-based SSE with proper parsing
+
+The raw `fetch()` + `ReadableStream` approach works without dependencies:
+
+```typescript
+async function streamChat(messages: Message[], signal: AbortSignal) {
+  const response = await fetch('/api/chat', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${token}` },
+    body: JSON.stringify({ messages, stream: true }),
+    signal,
+  });
+  if (!response.ok) throw new Error(`HTTP ${response.status}`);
+
+  const reader = response.body!.pipeThrough(new TextDecoderStream()).getReader();
+  let buffer = '';
+
+  while (true) {
+    const { value, done } = await reader.read();
+    if (done) break;
+    buffer += value;
+    const lines = buffer.split('\n');
+    buffer = lines.pop() || '';
+
+    for (const line of lines) {
+      if (line.startsWith('data: ')) {
+        const data = line.slice(6);
+        if (data === '[DONE]') return;
+        const parsed = JSON.parse(data);
+        handleEvent(parsed);
+      }
+    }
+  }
+}
+```
+
+The `@microsoft/fetch-event-source` library (2.7k GitHub stars) provides a more robust wrapper with full `fetch()` API compatibility, retry control, and Page Visibility API integration that auto-pauses streams when tabs are hidden.
+
+### Reconnection with exponential backoff and jitter
+
+Native `EventSource` retries automatically but offers no control over backoff strategy. For production systems, implement manual reconnection:
+
+```typescript
+class ResilientSSEClient {
+  private reconnectAttempts = 0;
+  private lastEventId: string | null = null;
+
+  private connect() {
+    const url = this.lastEventId
+      ? `${this.baseUrl}?lastEventId=${this.lastEventId}` : this.baseUrl;
+    this.eventSource = new EventSource(url);
+
+    this.eventSource.onopen = () => {
+      this.reconnectAttempts = 0; // Reset on success
+    };
+    this.eventSource.onmessage = (e) => {
+      if (e.lastEventId) this.lastEventId = e.lastEventId;
+      this.handleMessage(JSON.parse(e.data));
+    };
+    this.eventSource.onerror = () => {
+      this.eventSource?.close();
+      if (++this.reconnectAttempts > 10) return;
+      // Exponential backoff with jitter
+      const delay = Math.min(1000 * Math.pow(2, this.reconnectAttempts), 30000)
+        + Math.random() * 1000;
+      setTimeout(() => this.connect(), delay);
+    };
+  }
+}
+```
+
+For React applications, the Vercel AI SDK's `useChat` hook handles all streaming complexity — abort, retry, state management, and multi-step agent rendering — out of the box. For custom implementations, use `AbortController` for cancellation and clean up in `useEffect` return functions.
+
+---
+
+## How SSE fits into MCP for agents
+
+### The rise and deprecation of SSE transport
+
+MCP (Model Context Protocol), introduced by Anthropic, originally defined two transports: **stdio** for local processes and **HTTP+SSE** for remote communication. The SSE transport used a dual-endpoint architecture: `GET /sse` for a persistent SSE connection receiving server messages, and `POST /messages` for sending client messages. All messages used JSON-RPC 2.0 format.
+
+The MCP specification version **2025-03-26 deprecated HTTP+SSE** and replaced it with **Streamable HTTP**. Three major limitations drove the change: no support for resumable streams, requirement for long-lived highly-available connections (incompatible with serverless), and security concerns — the persistent SSE connection checked auth only once at connection time, and the `EventSource` API's inability to set headers often forced developers to pass tokens in URL query strings.
+
+### Streamable HTTP: SSE demoted, not eliminated
+
+The new Streamable HTTP transport uses a **single endpoint** (e.g., `/mcp`) supporting both POST and GET. SSE is now **optional** — servers can return plain `application/json` for simple responses or `text/event-stream` when they need to stream multiple messages. Key improvements include explicit session management via `Mcp-Session-Id` headers, resumability through `Last-Event-ID`, and standard `Authorization` headers on every request.
+
+```typescript
+// Modern MCP server (Streamable HTTP)
+app.post('/mcp', async (req, res) => {
+  const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined });
+  res.on('close', () => { transport.close(); server.close(); });
+  await server.connect(transport);
+  await transport.handleRequest(req, res, req.body);
+});
+
+// Legacy SSE server (deprecated but supported for backwards compatibility)
+app.get('/sse', (req, res) => {
+  const transport = new SSEServerTransport('/messages', res);
+  server.connect(transport);
+});
+```
+
+As of early 2026, **Streamable HTTP is the standard** for all remote MCP connections. Major platforms (Cloudflare, OpenAI Agents SDK, Roo Code) mark SSE as deprecated while maintaining backward compatibility. The key takeaway: SSE was demoted from primary transport to an optional streaming mechanism within Streamable HTTP — it remains integral to how streaming responses work, but the standalone SSE transport is legacy.
+
+---
+
+## SSE versus WebSockets for agent use cases
+
+SSE is the right choice for **80–95% of AI agent scenarios**. The fundamental argument: LLM token streaming is inherently unidirectional. The user sends a prompt (one HTTP request), then the model streams back tokens. SSE's one-way design is a natural fit.
+
+| Criterion | SSE | WebSockets |
+|-----------|-----|------------|
+| LLM token streaming | ✅ Ideal (native fit) | Overkill |
+| Auto-reconnection | ✅ Built-in with Last-Event-ID | ❌ Manual implementation |
+| Proxy/firewall compatibility | ✅ Standard HTTP | ⚠️ Can be blocked (ws://) |
+| HTTP/2 multiplexing | ✅ Full benefit | ❌ Separate protocol |
+| Custom headers/auth | ⚠️ Needs fetch-based approach | ✅ Native |
+| Bidirectional communication | ❌ Server→client only | ✅ Full duplex |
+| Binary data (audio/images) | ❌ Text only | ✅ Binary frames |
+| Horizontal scaling | ✅ Standard HTTP LB | ⚠️ Requires sticky sessions |
+
+WebSockets become necessary only for **interactive voice/audio streaming**, **real-time collaborative AI editing** with multiple cursors, or **complex multi-agent orchestration** requiring frequent client-to-server mid-stream signals. One production team reported switching from SSE to WebSockets and rolling back within three days due to load balancer issues, reconnect logic snowballing, and lost observability.
+
+The recommended architecture is **SSE for streaming + REST for commands**: POST to send prompts or cancel generation, SSE stream for receiving tokens. This matches how OpenAI and Anthropic APIs actually work — POST with `stream: true` returns SSE.
+
+**HTTP/2 eliminates SSE's historical weakness.** Under HTTP/1.1, browsers limit SSE to 6 concurrent connections per domain across all tabs. HTTP/2 multiplexes ~100 streams over a single TCP connection, and now has **96%+ browser support**. Always deploy with HTTP/2 enabled for SSE at scale.
+
+---
+
+## Scalability and reliability at scale
+
+### Redis Pub/Sub for cross-instance distribution
+
+SSE's fundamental scaling challenge is that each connection is a long-lived, stateful HTTP connection pinned to a specific server. The standard solution is **Redis Pub/Sub** as a message bus: when any server node generates an event, it publishes to Redis; all subscribed nodes receive the message, and only the node holding the active client connection forwards it via SSE.
+
+```
+Client A ←SSE← Node 1 ←subscribe← Redis Pub/Sub ←publish← API/Worker Tier
+Client B ←SSE← Node 2 ←subscribe←       ↑
+Client C ←SSE← Node 3 ←subscribe←       ↑
+```
+
+Classic Redis Pub/Sub is fire-and-forget (messages lost if subscriber disconnects). For **durable event replay on reconnection**, use Redis Streams with consumer groups, which provide persistent, replayable event logs with configurable retention. Redis 7.0+ introduced **Sharded Pub/Sub** (`SSUBSCRIBE`/`SPUBLISH`) to restrict message propagation to the shard owning the channel's hash slot, dramatically improving cluster scalability.
+
+### Nginx configuration — the most common pitfall
+
+Without proper Nginx configuration, SSE events arrive in delayed 15–20 second bursts instead of real-time. The critical settings:
+
+```nginx
+location /events {
+    proxy_pass http://sse_backend;
+    proxy_buffering off;          # CRITICAL — disables response buffering
+    proxy_cache off;
+    proxy_http_version 1.1;
+    proxy_set_header Connection '';
+    proxy_read_timeout 86400s;    # 24 hours — default 60s kills idle SSE
+    chunked_transfer_encoding off;
+}
+```
+
+The server must also send `X-Accel-Buffering: no` in response headers as a belt-and-suspenders measure.
+
+### Kubernetes challenges
+
+Kubernetes Services load-balance only at connection establishment. Long-lived SSE connections remain pinned to their original pod even after HPA scales up — new pods receive zero traffic from existing connections. Solutions include **Envoy/Istio sidecar proxies** for L7 load balancing with connection rebalancing, **KEDA** for scaling based on active SSE connection count rather than CPU, and graceful connection draining that sends `retry:` fields to trigger client reconnection to new pods.
+
+### Monitoring essentials
+
+Track these metrics with OpenTelemetry: `sse.streams.active` (gauge), `sse.events.sent` (counter), `sse.event.latency_ms` (histogram), `sse.reconnections` (counter), and `sse.events.missed` (counter for events lost during disconnections).
+
+---
+
+## Security considerations
+
+### Authentication without custom headers
+
+The EventSource API's inability to set custom headers creates the primary security challenge for SSE. Four workarounds exist, ranked by security:
+
+1. **HTTP-only cookies** with `withCredentials: true` — most secure for browsers; cookie set during initial auth with `HttpOnly; Secure; SameSite=Strict`
+2. **Initial auth handshake** — POST to `/auth/sse-session` with Bearer token, receive a short-lived session token, connect SSE with that token as a query parameter
+3. **EventSource polyfill** — libraries like `@nicejsdev/EventSource` wrap fetch/XHR to support custom `Authorization` headers
+4. **Token in query parameter** — common but least secure; token visible in server logs and browser history
+
+For long-lived connections where tokens expire, implement **periodic forced reconnection** before token expiry, sending the refreshed token on each new connection. Track `Last-Event-ID` to resume without data loss.
+
+### Rate limiting and DoS prevention
+
+SSE endpoints are DoS vectors since each connection holds server resources indefinitely. Implement multi-layer rate limiting: **Nginx-level** (`limit_conn` to cap connections per IP), **application-level** (per-user connection caps and global maximums), and connection timeouts for idle streams. Cap at **5–10 SSE connections per IP** and set a global server maximum based on available memory and file descriptors.
+
+CORS for SSE follows standard HTTP rules. Never use `Access-Control-Allow-Origin: *` with credentials. SSE GET requests are "simple requests" that skip CORS preflight, but fetch-based POST SSE with custom headers will trigger preflight.
+
+---
+
+## Real-world frameworks and their SSE implementations
+
+### OpenAI: data-only events with [DONE] sentinel
+
+OpenAI's Chat Completions API uses data-only SSE events (no named `event:` field). Each chunk contains a `delta` object with partial content or tool calls, `finish_reason` is `null` until the final chunk, and the stream terminates with `data: [DONE]`. The newer Responses API uses named event types like `response.output_text.delta` and `response.function_call_arguments.delta`. Setting `stream_options: { include_usage: true }` adds a final usage chunk.
+
+### Anthropic: content block lifecycle with named events
+
+Anthropic uses **named SSE events** with an explicit content block lifecycle: `content_block_start` → `content_block_delta` (with `text_delta` or `input_json_delta`) → `content_block_stop`. This structure cleanly handles interleaved text and tool-use blocks. Native `ping` events serve as keep-alive. The `message_start` event includes initial token usage, and `message_delta` provides cumulative usage at stream end.
+
+### Vercel AI SDK: the React ecosystem standard
+
+The Vercel AI SDK (now v6) has become the **de facto standard for AI streaming in React/Next.js**. Its Data Stream Protocol defines typed events for every agent operation — text deltas, reasoning, tool inputs/outputs, file attachments, source citations, and custom `data-*` events. The `useChat` hook handles SSE consumption, abort, retry, and multi-step agent rendering. Teams report **50–70% faster development** compared to custom SSE implementations.
+
+```typescript
+// Backend — one line to stream
+const result = streamText({ model: 'anthropic/claude-sonnet-4.5', messages });
+return result.toUIMessageStreamResponse();
+
+// Frontend — full chat with streaming
+const { messages, sendMessage } = useChat();
+```
+
+### LangGraph: multi-modal streaming for complex agents
+
+LangGraph provides the most flexible streaming model with **eight distinct stream modes**: `values` (full state after each node), `updates` (state diffs), `messages` (LLM token streaming), `custom` (user-defined events via `StreamWriter`), `events` (fine-grained execution events), `debug`, `checkpoints`, and `tasks`. Multiple modes can be combined in a single stream. The Platform API uses standard SSE with an `SSEDecoder` for parsing.
+
+```python
+# Stream LLM tokens from a multi-step agent
+async for chunk in graph.astream({"topic": "cats"}, stream_mode="messages"):
+    if chunk["type"] == "messages":
+        msg, metadata = chunk["data"]
+        print(msg.content, end="", flush=True)
+```
+
+### FastAPI: native SSE support
+
+FastAPI v0.135+ includes built-in SSE support with `EventSourceResponse`, automatic 15-second keep-alive pings, and `ServerSentEvent` objects with `data`, `event`, `id`, and `retry` fields. For earlier versions, the `sse-starlette` package provides equivalent functionality with connection disconnect detection and cooperative cancellation.
+
+---
+
+## Conclusion
+
+SSE dominates AI agent streaming because its unidirectional, HTTP-native design aligns with how LLMs actually generate output. The most significant architectural insight is that **SSE is not just a transport — it's an event typing system**. The difference between a fragile demo and a production system lies in structured event schemas (start/delta/stop lifecycles for content blocks, step boundaries for agent loops, typed events for tools and reasoning) rather than raw token streaming.
+
+Three developments are reshaping SSE for agents in 2026. First, MCP's move from standalone SSE to Streamable HTTP signals that the industry views SSE as a streaming mechanism within HTTP rather than a transport layer — SSE is best used optionally, not as a mandatory persistent connection. Second, HTTP/2 adoption has eliminated SSE's historical 6-connection browser limit, removing WebSockets' last practical advantage for most agent scenarios. Third, frameworks like the Vercel AI SDK and LangGraph have standardized event schemas that handle the full complexity of multi-step agent execution, making custom SSE implementations increasingly unnecessary.
+
+The practical recommendation: **use an established SDK** (Vercel AI SDK for React, LangGraph for Python agents, OpenAI Agents SDK for OpenAI-centric systems) rather than building SSE infrastructure from scratch. When building custom, start with SSE + REST (POST for commands, SSE for streaming), deploy behind HTTP/2 with Nginx buffering disabled, implement Redis Pub/Sub for horizontal scaling, and add WebSockets only for the specific features — voice, collaborative editing — that genuinely require bidirectional communication.

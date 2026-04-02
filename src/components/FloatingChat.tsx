@@ -1,6 +1,44 @@
 import { useState, useRef, useEffect } from 'react'
 import type { Todo } from '../types/todo'
-import { supabase } from '../lib/supabase'
+import { useChat } from '../hooks/useChat'
+import { ChatMarkdown } from './ChatMarkdown'
+
+const toolIcons: Record<string, React.ReactNode> = {
+  list: (
+    <svg xmlns="http://www.w3.org/2000/svg" className="h-3.5 w-3.5 text-blue-500" viewBox="0 0 20 20" fill="currentColor">
+      <path fillRule="evenodd" d="M3 4a1 1 0 011-1h12a1 1 0 110 2H4a1 1 0 01-1-1zm0 4a1 1 0 011-1h12a1 1 0 110 2H4a1 1 0 01-1-1zm0 4a1 1 0 011-1h12a1 1 0 110 2H4a1 1 0 01-1-1zm0 4a1 1 0 011-1h12a1 1 0 110 2H4a1 1 0 01-1-1z" clipRule="evenodd" />
+    </svg>
+  ),
+  add: (
+    <svg xmlns="http://www.w3.org/2000/svg" className="h-3.5 w-3.5 text-green-500" viewBox="0 0 20 20" fill="currentColor">
+      <path fillRule="evenodd" d="M10 3a1 1 0 011 1v5h5a1 1 0 110 2h-5v5a1 1 0 11-2 0v-5H4a1 1 0 110-2h5V4a1 1 0 011-1z" clipRule="evenodd" />
+    </svg>
+  ),
+  edit: (
+    <svg xmlns="http://www.w3.org/2000/svg" className="h-3.5 w-3.5 text-amber-500" viewBox="0 0 20 20" fill="currentColor">
+      <path d="M13.586 3.586a2 2 0 112.828 2.828l-.793.793-2.828-2.828.793-.793zM11.379 5.793L3 14.172V17h2.828l8.38-8.379-2.83-2.828z" />
+    </svg>
+  ),
+  toggle: (
+    <svg xmlns="http://www.w3.org/2000/svg" className="h-3.5 w-3.5 text-purple-500" viewBox="0 0 20 20" fill="currentColor">
+      <path fillRule="evenodd" d="M10 18a8 8 0 100-16 8 8 0 000 16zm3.707-9.293a1 1 0 00-1.414-1.414L9 10.586 7.707 9.293a1 1 0 00-1.414 1.414l2 2a1 1 0 001.414 0l4-4z" clipRule="evenodd" />
+    </svg>
+  ),
+  delete: (
+    <svg xmlns="http://www.w3.org/2000/svg" className="h-3.5 w-3.5 text-red-500" viewBox="0 0 20 20" fill="currentColor">
+      <path fillRule="evenodd" d="M9 2a1 1 0 00-.894.553L7.382 4H4a1 1 0 000 2v10a2 2 0 002 2h8a2 2 0 002-2V6a1 1 0 100-2h-3.382l-.724-1.447A1 1 0 0011 2H9zM7 8a1 1 0 012 0v6a1 1 0 11-2 0V8zm5-1a1 1 0 00-1 1v6a1 1 0 102 0V8a1 1 0 00-1-1z" clipRule="evenodd" />
+    </svg>
+  ),
+}
+
+function ToolIcon({ type }: { type: string }) {
+  return toolIcons[type] ?? (
+    <svg className="h-3.5 w-3.5 animate-spin text-gray-500" xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24">
+      <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4" />
+      <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z" />
+    </svg>
+  )
+}
 
 interface FloatingChatProps {
   todos: Todo[]
@@ -8,135 +46,26 @@ interface FloatingChatProps {
   onTodosChanged?: () => void
 }
 
-interface ChatMessage {
-  role: 'user' | 'assistant'
-  content: string
-}
-
 export function FloatingChat({ todos, setTodos, onTodosChanged }: FloatingChatProps) {
   const [isOpen, setIsOpen] = useState(false)
-  const [messages, setMessages] = useState<ChatMessage[]>([])
   const [input, setInput] = useState('')
-  const [isLoading, setIsLoading] = useState(false)
-  const [statusText, setStatusText] = useState('')
-  const [streamingText, setStreamingText] = useState('')
+  const { messages, isLoading, statusText, streamingText, toolStatus, sendMessage } = useChat({ todos, setTodos, onTodosChanged })
   const messagesEndRef = useRef<HTMLDivElement>(null)
-  const abortRef = useRef<AbortController | null>(null)
 
   useEffect(() => {
     messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' })
   }, [messages, statusText, streamingText])
 
-  const sendMessage = async () => {
-    const trimmed = input.trim()
-    if (!trimmed || isLoading) return
-
-    setMessages((prev) => [...prev, { role: 'user', content: trimmed }])
+  const handleSend = () => {
+    if (!input.trim() || isLoading) return
+    sendMessage(input)
     setInput('')
-    setIsLoading(true)
-    setStatusText('Connecting...')
-    setStreamingText('')
-
-    const abort = new AbortController()
-    abortRef.current = abort
-
-    try {
-      const { data: { session } } = await supabase.auth.getSession()
-      const response = await fetch('http://localhost:3001/api/chat', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'Authorization': `Bearer ${session?.access_token ?? ''}`,
-        },
-        body: JSON.stringify({ message: trimmed, todos }),
-        signal: abort.signal,
-      })
-
-      if (!response.ok || !response.body) throw new Error(`HTTP ${response.status}`)
-
-      // Parse SSE stream using fetch + ReadableStream
-      const reader = response.body.pipeThrough(new TextDecoderStream()).getReader()
-      let buffer = ''
-
-      while (true) {
-        const { value, done } = await reader.read()
-        if (done) break
-
-        buffer += value
-        const lines = buffer.split('\n')
-        buffer = lines.pop() || ''
-
-        let currentEvent = ''
-        for (const line of lines) {
-          if (line.startsWith('event: ')) {
-            currentEvent = line.slice(7)
-          } else if (line.startsWith('data: ')) {
-            const data = line.slice(6)
-            if (data === '[DONE]') continue
-
-            try {
-              const parsed = JSON.parse(data)
-              handleSSEEvent(currentEvent, parsed)
-            } catch {
-              // skip malformed
-            }
-            currentEvent = ''
-          }
-          // Ignore comment lines (heartbeats)
-        }
-      }
-    } catch (err) {
-      if ((err as Error).name !== 'AbortError') {
-        // Finalize any streaming text as the reply
-        if (streamingText) {
-          setMessages((prev) => [...prev, { role: 'assistant', content: streamingText }])
-          setStreamingText('')
-        } else {
-          setMessages((prev) => [...prev, { role: 'assistant', content: 'Sorry, something went wrong. Is the server running?' }])
-        }
-      }
-    } finally {
-      setIsLoading(false)
-      setStatusText('')
-      abortRef.current = null
-    }
-  }
-
-  const handleSSEEvent = (event: string, data: Record<string, unknown>) => {
-    switch (event) {
-      case 'status':
-        setStatusText(data.text as string)
-        break
-
-      case 'text-delta':
-        setStreamingText((prev) => prev + (data.content as string))
-        setStatusText('')
-        break
-
-      case 'result': {
-        const reply = data.reply as string
-        const resultTodos = data.todos as Todo[]
-        // Use the full reply (streaming text may be incomplete for multi-turn)
-        setStreamingText('')
-        setMessages((prev) => [...prev, { role: 'assistant', content: reply }])
-        setTodos(resultTodos)
-        onTodosChanged?.()
-        setStatusText('')
-        break
-      }
-
-      case 'error':
-        setMessages((prev) => [...prev, { role: 'assistant', content: `Error: ${data.message}` }])
-        setStreamingText('')
-        setStatusText('')
-        break
-    }
   }
 
   const handleKeyDown = (e: React.KeyboardEvent) => {
     if (e.key === 'Enter' && !e.shiftKey) {
       e.preventDefault()
-      sendMessage()
+      handleSend()
     }
   }
 
@@ -181,16 +110,20 @@ export function FloatingChat({ todos, setTodos, onTodosChanged }: FloatingChatPr
             e.g. "Add a task: buy groceries"
           </p>
         )}
-        {messages.map((msg, i) => (
-          <div key={i} className={`mb-3 flex ${msg.role === 'user' ? 'justify-end' : 'justify-start'}`}>
+        {messages.map((msg) => (
+          <div key={msg.id} className={`mb-3 flex ${msg.role === 'user' ? 'justify-end' : 'justify-start'}`}>
             <div
-              className={`max-w-[85%] rounded-lg px-3 py-2 text-sm whitespace-pre-wrap ${
+              className={`max-w-[85%] rounded-lg px-3 py-2 text-sm ${
                 msg.role === 'user'
-                  ? 'bg-red-500 text-white'
+                  ? 'whitespace-pre-wrap bg-red-500 text-white'
                   : 'bg-gray-100 text-gray-900 dark:bg-gray-800 dark:text-gray-100'
               }`}
             >
-              {msg.content}
+              {msg.role === 'assistant' ? (
+                <ChatMarkdown content={msg.content} />
+              ) : (
+                msg.content
+              )}
             </div>
           </div>
         ))}
@@ -198,21 +131,32 @@ export function FloatingChat({ todos, setTodos, onTodosChanged }: FloatingChatPr
         {/* Streaming text (tokens arriving in real-time) */}
         {streamingText && (
           <div className="mb-3 flex justify-start">
-            <div className="max-w-[85%] rounded-lg bg-gray-100 px-3 py-2 text-sm whitespace-pre-wrap text-gray-900 dark:bg-gray-800 dark:text-gray-100">
-              {streamingText}
+            <div className="max-w-[85%] rounded-lg bg-gray-100 px-3 py-2 text-sm text-gray-900 dark:bg-gray-800 dark:text-gray-100">
+              <ChatMarkdown content={streamingText} />
               <span className="ml-0.5 inline-block h-4 w-1 animate-pulse bg-gray-400" />
             </div>
           </div>
         )}
 
-        {/* Status indicator (thinking, tool calls) */}
-        {isLoading && statusText && !streamingText && (
+        {/* Tool call indicator */}
+        {isLoading && toolStatus && !streamingText && (
+          <div className="mb-3 flex justify-start">
+            <div className="flex items-center gap-2 rounded-lg border border-gray-200 bg-gray-50 px-3 py-2 dark:border-gray-700 dark:bg-gray-800/50">
+              <ToolIcon type={toolStatus.tool} />
+              <span className="text-xs font-medium text-gray-600 dark:text-gray-300">{toolStatus.label}</span>
+            </div>
+          </div>
+        )}
+
+        {/* Thinking indicator (no tool) */}
+        {isLoading && statusText && !toolStatus && !streamingText && (
           <div className="mb-3 flex justify-start">
             <div className="flex items-center gap-2 rounded-lg bg-gray-100 px-3 py-2 dark:bg-gray-800">
-              <svg className="h-3.5 w-3.5 animate-spin text-red-500" xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24">
-                <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4" />
-                <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z" />
-              </svg>
+              <div className="flex gap-1">
+                <span className="h-1.5 w-1.5 animate-bounce rounded-full bg-gray-400 [animation-delay:-0.3s]" />
+                <span className="h-1.5 w-1.5 animate-bounce rounded-full bg-gray-400 [animation-delay:-0.15s]" />
+                <span className="h-1.5 w-1.5 animate-bounce rounded-full bg-gray-400" />
+              </div>
               <span className="text-xs text-gray-500 dark:text-gray-400">{statusText}</span>
             </div>
           </div>
@@ -233,7 +177,7 @@ export function FloatingChat({ todos, setTodos, onTodosChanged }: FloatingChatPr
             className="flex-1 rounded-lg border border-gray-300 px-3 py-2 text-sm text-gray-900 placeholder-gray-400 focus:border-red-500 focus:outline-none focus:ring-1 focus:ring-red-500 disabled:opacity-50 dark:border-gray-600 dark:bg-gray-800 dark:text-gray-100"
           />
           <button
-            onClick={sendMessage}
+            onClick={handleSend}
             disabled={isLoading || !input.trim()}
             className="rounded-lg bg-red-500 px-3 py-2 text-white hover:bg-red-600 disabled:cursor-not-allowed disabled:opacity-40"
             aria-label="Send message"

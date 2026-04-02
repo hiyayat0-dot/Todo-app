@@ -1,0 +1,26 @@
+what to learn next
+
+1. [x] Make sure data persistent, gk cuman di local browser cache
+2. di duplikat, dbikin versi yg pake API Key, nnti aku kasih
+3. [x] Deploy ke supabase dan vercel, bikin simple auth pake login demo dan password , gk perlu pake domain, cukup pake domain .vercel ajah
+4. [x] fixing streaming dan UI di chatnya skrg kan masih gk jelas tuh, info agentnya lagi ngapain dll
+5. [x] latihan memory
+6. [x] latihan RAG 
+7. [x] latihan Web search tool 
+8. latihan workflow Agent yg lebih complex
+9. latihan Nextjs dan bikin apps yg lebih complex
+10. cobain API Perplexity
+11. [x]cobain MCP browser 
+12. Cobain claude code local -> connect ke telegram (mirip kek openclaw) 
+13. Cobain claude code + obsidian
+14. strategi penerapan model, opus buat task berat, sonnet buat task normal dll
+15. claude code agent teams
+16. bikin multiple agents + agent identity
+17. Experiment connect ke API Google calendar
+18. Figma MCP yg baru
+19. generate asset pake gemini, atau cursor imageGen
+20. cobain LangFuse buat tracing
+21. Skills, Plugin, Cursor rules and local rule 
+22. Claude and Cursor Plan mode 
+23. Cursor Debug mode 
+24. bikin bot telegram konek k agent computer

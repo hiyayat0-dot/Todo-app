@@ -1,0 +1,215 @@
+{
+  "main": {
+    "id": "e71860783c12046a",
+    "type": "split",
+    "children": [
+      {
+        "id": "3f97c935d68a7437",
+        "type": "tabs",
+        "children": [
+          {
+            "id": "7aeda8f67c3f34d4",
+            "type": "leaf",
+            "state": {
+              "type": "bases",
+              "state": {
+                "file": "Untitled.base",
+                "viewName": "Table"
+              },
+              "icon": "lucide-table",
+              "title": "Untitled"
+            }
+          }
+        ]
+      }
+    ],
+    "direction": "vertical"
+  },
+  "left": {
+    "id": "83047b7b8c1d54c9",
+    "type": "split",
+    "children": [
+      {
+        "id": "e1147476cd099ac8",
+        "type": "tabs",
+        "children": [
+          {
+            "id": "70fc8a4cc08dcbb0",
+            "type": "leaf",
+            "state": {
+              "type": "search",
+              "state": {
+                "query": "",
+                "matchingCase": false,
+                "explainSearch": false,
+                "collapseAll": false,
+                "extraContext": false,
+                "sortOrder": "alphabetical"
+              },
+              "icon": "lucide-search",
+              "title": "Search"
+            }
+          },
+          {
+            "id": "63f243dae88d443b",
+            "type": "leaf",
+            "state": {
+              "type": "bookmarks",
+              "state": {},
+              "icon": "lucide-bookmark",
+              "title": "Bookmarks"
+            }
+          },
+          {
+            "id": "2948ab88358c4bc7",
+            "type": "leaf",
+            "state": {
+              "type": "file-explorer",
+              "state": {
+                "sortOrder": "alphabetical",
+                "autoReveal": false
+              },
+              "icon": "lucide-folder-closed",
+              "title": "Files"
+            }
+          }
+        ],
+        "currentTab": 2
+      }
+    ],
+    "direction": "horizontal",
+    "width": 300
+  },
+  "right": {
+    "id": "3f1c8d3364e03c8c",
+    "type": "split",
+    "children": [
+      {
+        "id": "b15a6808f04e503c",
+        "type": "tabs",
+        "children": [
+          {
+            "id": "d25cdca98c43e9a3",
+            "type": "leaf",
+            "state": {
+              "type": "backlink",
+              "state": {
+                "file": "Untitled.base",
+                "collapseAll": false,
+                "extraContext": false,
+                "sortOrder": "alphabetical",
+                "showSearch": false,
+                "searchQuery": "",
+                "backlinkCollapsed": false,
+                "unlinkedCollapsed": true
+              },
+              "icon": "links-coming-in",
+              "title": "Backlinks for Untitled"
+            }
+          },
+          {
+            "id": "045c860114afbca5",
+            "type": "leaf",
+            "state": {
+              "type": "outgoing-link",
+              "state": {
+                "file": "Untitled.base",
+                "linksCollapsed": false,
+                "unlinkedCollapsed": true
+              },
+              "icon": "links-going-out",
+              "title": "Outgoing links from Untitled"
+            }
+          },
+          {
+            "id": "85949d8eb3147dc0",
+            "type": "leaf",
+            "state": {
+              "type": "tag",
+              "state": {
+                "sortOrder": "frequency",
+                "useHierarchy": true,
+                "showSearch": false,
+                "searchQuery": ""
+              },
+              "icon": "lucide-tags",
+              "title": "Tags"
+            }
+          },
+          {
+            "id": "26e198507bc9911c",
+            "type": "leaf",
+            "state": {
+              "type": "all-properties",
+              "state": {
+                "sortOrder": "frequency",
+                "showSearch": false,
+                "searchQuery": ""
+              },
+              "icon": "lucide-archive",
+              "title": "All properties"
+            }
+          },
+          {
+            "id": "a3e7cd3f42d6b372",
+            "type": "leaf",
+            "state": {
+              "type": "outline",
+              "state": {
+                "file": "Untitled.base",
+                "followCursor": false,
+                "showSearch": false,
+                "searchQuery": ""
+              },
+              "icon": "lucide-list",
+              "title": "Outline of Untitled"
+            }
+          }
+        ]
+      }
+    ],
+    "direction": "horizontal",
+    "width": 300,
+    "collapsed": true
+  },
+  "left-ribbon": {
+    "hiddenItems": {
+      "switcher:Open quick switcher": false,
+      "graph:Open graph view": false,
+      "canvas:Create new canvas": false,
+      "daily-notes:Open today's daily note": false,
+      "templates:Insert template": false,
+      "command-palette:Open command palette": false,
+      "bases:Create new base": false
+    }
+  },
+  "active": "2948ab88358c4bc7",
+  "lastOpenFiles": [
+    "TELEGRAM_BOT.md",
+    "src/hooks/useTheme.tsx",
+    "rag/vector_db/vectors.sqlite3-wal",
+    "server/telegram.ts",
+    "rag/vector_db/vectors.sqlite3-shm",
+    "node_modules/@grammyjs/types/update.d.ts",
+    "node_modules/@grammyjs/types/story.d.ts",
+    "node_modules/@grammyjs/types/settings.d.ts",
+    "node_modules/@grammyjs/types/payment.d.ts",
+    "node_modules/@grammyjs/types/passport.d.ts",
+    "node_modules/@grammyjs/types/package.json",
+    "node_modules/@grammyjs/types/README.md",
+    "node_modules/webidl-conversions/README.md",
+    "node_modules/webidl-conversions/LICENSE.md",
+    "node_modules/whatwg-url/README.md",
+    "node_modules/event-target-shim/README.md",
+    "node_modules/node-fetch/README.md",
+    "node_modules/node-fetch/LICENSE.md",
+    "node_modules/abort-controller/README.md",
+    "node_modules/grammy/README.md",
+    "Untitled.canvas",
+    "Untitled.md",
+    "2026-03-31.md",
+    "Context/project_overview.md",
+    "Context/MEMORY.md",
+    "Context/feedback_approach.md"
+  ]
+}

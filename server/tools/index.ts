@@ -32,4 +32,4 @@ export const todoMcpServer = createSdkMcpServer({
 export const allowedTools = tools.map((t) => `mcp__todo__${t.name}`)
 
 // Re-export store
-export { setTodos, getTodos, setDb, type Todo } from './store.js'
+export { runWithContext, getTodos, type Todo } from './store.js'

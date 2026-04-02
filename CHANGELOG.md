@@ -4,6 +4,51 @@ All notable changes and improvements to this project are documented here.
 
 ---
 
+## [0.6.0] - 2026-03-31
+### Security: Per-Request Context (Fix Auth Bypass)
+- Replaced global mutable `db` client and `todos` array in `store.ts` with `AsyncLocalStorage`
+- Each concurrent request now gets its own isolated Supabase client and todos — prevents User A from accidentally using User B's auth context
+- Tools (`addTodo`, `editTodo`, etc.) unchanged — `getDb()`/`getTodos()` now return request-scoped values
+- Added early 401 rejection in `server/index.ts` if no access token provided
+
+### Security: Rate Limiting + Body Size Limit
+- Added `express-rate-limit` — 10 requests/minute/IP on `/api/chat`
+- Added `express.json({ limit: '100kb' })` — prevents memory exhaustion from oversized payloads
+- Added graceful shutdown handlers (`SIGTERM`/`SIGINT`) for clean SSE connection teardown
+
+### Refactor: Extract useChat Hook
+- Extracted all SSE/streaming/state logic from `FloatingChat.tsx` into `src/hooks/useChat.ts`
+- `FloatingChat.tsx` is now a thin rendering component (~150 lines vs 257)
+- Fixed `key={index}` anti-pattern — messages now have unique IDs
+
+### Enhancement: Rich Chat Rendering
+- Added `react-markdown` + `remark-gfm` for assistant message rendering (bold, lists, code blocks, tables, links, blockquotes)
+- Created `ChatMarkdown` component with chat-optimized spacing and dark mode styling
+- Streaming text also renders as markdown in real-time
+- Added color-coded tool call icons (blue=list, green=add, amber=edit, purple=toggle, red=delete)
+- Replaced spinner with bouncing dots animation for thinking state
+
+### Hooks: Changelog Reminder
+- Added `PostToolUse` hook on `Write|Edit` to remind updating CHANGELOG.md after code changes
+
+### Files Added
+- `src/hooks/useChat.ts` — SSE streaming, message state, tool status
+- `src/components/ChatMarkdown.tsx` — Markdown renderer for chat messages
+
+### Files Modified
+- `server/tools/store.ts` — AsyncLocalStorage per-request context
+- `server/tools/index.ts` — export `runWithContext` instead of `setTodos`/`setDb`
+- `server/agent.ts` — push-based channel pattern for streaming within AsyncLocalStorage
+- `server/index.ts` — rate limiting, body size limit, auth guard, graceful shutdown
+- `src/components/FloatingChat.tsx` — thin rendering layer, markdown, tool icons
+- `.claude/settings.local.json` — PostToolUse changelog hook
+
+### Dependencies Added
+- `express-rate-limit`
+- `react-markdown`, `remark-gfm`
+
+---
+
 ## [0.5.0] - 2026-03-29
 ### Code Review Fixes
 - Added user_id guard in `useTodos.addTodo` — prevents null user_id inserts that bypass RLS
@@ -133,5 +178,6 @@ All notable changes and improvements to this project are documented here.
 ---
 
 ## Reverted Changes
-- **SSE streaming for chat** — implemented Server-Sent Events for real-time agent status updates, but it caused the chat to hang on "Connecting...". Reverted to simple JSON request/response.
+- **SSE streaming for chat** — initially reverted due to "Connecting..." hang. Re-implemented in v0.4.0 with proper SSE: named events (`status`, `text-delta`, `result`, `error`), heartbeat, backpressure handling, and `ReadableStream` client parser. Now working.
 - **Todo list loading effect** — added `animate-pulse` and `pointer-events-none` on todo items while agent was busy. Removed per user preference.
+

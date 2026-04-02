@@ -27,3 +27,12 @@ dist-ssr
 *.sln
 *.sw?
 .vercel
+
+# Telegram bot images
+.telegram-images/
+
+# RAG system
+rag/.venv/
+rag/vector_db/
+rag/logs/
+rag/__pycache__/

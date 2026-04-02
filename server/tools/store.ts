@@ -1,9 +1,12 @@
 /**
- * Shared todo store.
- * Uses Supabase for persistence, with an in-memory cache
- * that syncs from the frontend on each request.
+ * Request-scoped todo store.
+ *
+ * Uses AsyncLocalStorage so each request gets its own isolated
+ * db client and todos array. This prevents auth bypass when
+ * concurrent requests overwrite each other's Supabase client.
  */
 
+import { AsyncLocalStorage } from 'node:async_hooks'
 import type { SupabaseClient } from '@supabase/supabase-js'
 
 export interface Todo {
@@ -14,34 +17,44 @@ export interface Todo {
   createdAt: number
 }
 
-// In-memory cache, synced from frontend each request
-let todos: Todo[] = []
+interface RequestContext {
+  db: SupabaseClient
+  todos: Todo[]
+  userId?: string // Explicit user ID (used by Telegram bot with service role)
+}
 
-// Per-request Supabase client (authenticated as the user)
-let db: SupabaseClient | null = null
+const requestContext = new AsyncLocalStorage<RequestContext>()
 
-export function setDb(client: SupabaseClient) {
-  db = client
+/** Run a callback with an isolated request context. */
+export function runWithContext<T>(db: SupabaseClient, todos: Todo[], fn: () => T, userId?: string): T {
+  return requestContext.run({ db, todos, userId }, fn)
+}
+
+function getContext(): RequestContext {
+  const ctx = requestContext.getStore()
+  if (!ctx) throw new Error('No request context — wrap call in runWithContext()')
+  return ctx
 }
 
 export function getDb(): SupabaseClient {
-  if (!db) throw new Error('Supabase client not set')
-  return db
-}
-
-export function setTodos(newTodos: Todo[]) {
-  todos = newTodos
+  return getContext().db
 }
 
 export function getTodos(): Todo[] {
-  return todos
+  return getContext().todos
 }
 
 export async function dbAddTodo(text: string, description: string): Promise<Todo | null> {
-  const { data: { user } } = await getDb().auth.getUser()
-  const { data, error } = await getDb()
+  const ctx = getContext()
+  // Use explicit userId (Telegram/service role) or fall back to auth.getUser() (web app)
+  let userId = ctx.userId
+  if (!userId) {
+    const { data: { user } } = await ctx.db.auth.getUser()
+    userId = user?.id
+  }
+  const { data, error } = await ctx.db
     .from('todos')
-    .insert({ text, description, user_id: user?.id })
+    .insert({ text, description, user_id: userId })
     .select()
     .single()
 
@@ -54,19 +67,20 @@ export async function dbAddTodo(text: string, description: string): Promise<Todo
     completed: data.completed,
     createdAt: new Date(data.created_at).getTime(),
   }
-  todos.push(todo)
+  ctx.todos.push(todo)
   return todo
 }
 
 export async function dbUpdateTodo(id: string, fields: Partial<{ text: string; description: string; completed: boolean }>): Promise<boolean> {
-  const { error } = await getDb()
+  const ctx = getContext()
+  const { error } = await ctx.db
     .from('todos')
     .update(fields)
     .eq('id', id)
 
   if (error) return false
 
-  const todo = todos.find((t) => t.id === id)
+  const todo = ctx.todos.find((t) => t.id === id)
   if (todo) {
     if (fields.text !== undefined) todo.text = fields.text
     if (fields.description !== undefined) todo.description = fields.description
@@ -76,15 +90,16 @@ export async function dbUpdateTodo(id: string, fields: Partial<{ text: string; d
 }
 
 export async function dbDeleteTodo(id: string): Promise<Todo | null> {
-  const index = todos.findIndex((t) => t.id === id)
+  const ctx = getContext()
+  const index = ctx.todos.findIndex((t) => t.id === id)
   if (index === -1) return null
 
-  const { error } = await getDb()
+  const { error } = await ctx.db
     .from('todos')
     .delete()
     .eq('id', id)
 
   if (error) return null
 
-  return todos.splice(index, 1)[0]
+  return ctx.todos.splice(index, 1)[0]
 }

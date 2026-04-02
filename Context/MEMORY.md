@@ -1,0 +1,4 @@
+- [Project Overview](project_overview.md) — Todo app architecture: React + Express + Claude Agent SDK with OAuth
+- [User Profile](user_profile.md) — Taufik's preferences: Todoist UI, modular code, plan-first, dark mode
+- [Feedback](feedback_approach.md) — Restart server after changes, no SSE streaming, no todo list loading effects
+- [OAuth Pattern](reference_oauth_pattern.md) — How to use Claude subscription auth via claudeCodeProcessEnv()
